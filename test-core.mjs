@@ -2,7 +2,7 @@
 //   node test-core.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { audioFormat, mimeFor, languageHints, asrEndpoint, asrRequest, asrText, asrErrorText, transcribeAudio, describePrompt, cleanDescription, needsDescription, normalizeEndpoint, modelsEndpoint, describeRequest, listModels, isNetworkFailure, withProxy, chatText, audioRejection, fillQueue, ASR_MODEL, ASR_HOST, DESCRIBE_EXAMPLE } from './ai-voice.mjs';
+import { audioFormat, mimeFor, languageHints, asrEndpoint, asrRequest, asrText, asrErrorText, transcribeAudio, describePrompt, cleanDescription, needsDescription, normalizeEndpoint, modelsEndpoint, describeRequest, listModels, isNetworkFailure, withProxy, chatText, audioRejection, fillQueue, describeVoice, ASR_MODEL, ASR_HOST, DESCRIBE_EXAMPLE } from './ai-voice.mjs';
 import { normalizeVoiceConfig, resolveVoice, voiceFor, VOICE_LANGUAGES, blocks, segmentFromBlock, findVoiceByToken, matchSpeakerVoice, buildRosterSection, replaceRosterBlock, ROSTER_MARKERS } from './core.mjs';
 import { normalizeLanguage, normalizeLanguages, normalizeVoiceEntry, mergeVoiceEntries, mergeSyncedLibrary, voiceLibraryRequest, voiceSearchRequest, searchVoices, fetchVoiceLibrary } from './voice-library.mjs';
 import { nextLanguage, clampPosition, LANG_LABEL, LANG_NAME, defaultPosition, MAIN_SIZE } from './quick-dock.mjs';
@@ -990,5 +990,56 @@ t('普通音色仍走酒馆代理的 JSON，不受克隆分支影响', () => {
     assert.equal(req.url, '/proxy/https://api.fish.audio/v1/tts');
     assert.equal(req.options.headers['Content-Type'], 'application/json');
     assert.equal(JSON.parse(req.options.body).reference_id, 'abc');
+});
+// 1.20.0 回归：SillyTavern 1.20.0 起 /proxy/ 不再豁免 CSRF 校验（PR #6390），
+// 普通 TTS 的 POST 没带 X-CSRF-Token 就会收到 403 "Invalid CSRF token"。
+// 修复：synthesizeBrowser 接受 getHeaders 回调，ttsRequest 把它并进普通分支的请求头。
+t('普通 TTS 的 /proxy/ POST 必须带上酒馆的 X-CSRF-Token', () => {
+    const req = ttsRequest({ baseUrl: 'https://api.fish.audio', model: 's2.1-pro', voice: 'abc', text: 'hi' }, 'k', null,
+        { 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-1' });
+    assert.equal(req.url, '/proxy/https://api.fish.audio/v1/tts');
+    assert.equal(req.options.headers['X-CSRF-Token'], 'csrf-1');
+    assert.equal(req.options.headers.Authorization, 'Bearer k', 'CSRF 头不能覆盖 Authorization');
+    assert.equal(req.options.headers['Content-Type'], 'application/json');
+    assert.equal(JSON.parse(req.options.body).reference_id, 'abc');
+    // 没有 getHeaders（旧调用方）时仍应可用，不能因 undefined 抛错。
+    const bare = ttsRequest({ baseUrl: 'https://api.fish.audio', model: 's2.1-pro', voice: 'abc', text: 'hi' }, 'k');
+    assert.equal(bare.options.headers['X-CSRF-Token'], undefined);
+});
+a('synthesizeBrowser 会把 getHeaders 的结果加到 TTS 请求头上', async () => {
+    const seen = [];
+    const store = fakeStore();
+    await synthesizeBrowser(ttsInput(), 'K', store, undefined, () => {},
+        async (url, options) => { seen.push(options.headers); return audioResponse(); },
+        null, () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-2' }));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]['X-CSRF-Token'], 'csrf-2');
+    assert.equal(seen[0].Authorization, 'Bearer K');
+});
+a('音色描述走 /proxy/ 回退时也带上 CSRF 头，直连请求不带', async () => {
+    const calls = [];
+    const fetcher = async (url, options) => {
+        calls.push({ url, options });
+        if (!url.startsWith('/proxy/')) throw new TypeError('Failed to fetch');
+        return jsonResponse({ choices: [{ message: { content: '本音色属于测试作品中的测试角色，适用于日常对话。' } }] });
+    };
+    const result = await describeVoice({
+        name: '测试', settings: { model: 'm', baseUrl: 'https://x.example/v1', apiKey: 'k' },
+        fetcher, getHeaders: () => ({ 'X-CSRF-Token': 'csrf-3' }),
+    });
+    assert.ok(result.text.includes('测试'));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].options.headers['X-CSRF-Token'], undefined, '直连第三方不能带酒馆 token');
+    assert.equal(calls[1].url.startsWith('/proxy/'), true);
+    assert.equal(calls[1].options.headers['X-CSRF-Token'], 'csrf-3');
+    assert.equal(calls[1].options.headers.Authorization, 'Bearer k');
+    assert.equal(calls[1].options.headers['Content-Type'], 'application/json');
+});
+t('index.js 的 TTS 与音色描述调用都传入了 csrfHeaders', () => {
+    const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+    assert.ok(source.includes('function csrfHeaders()') && source.includes('getRequestHeaders'), '应通过酒馆的 getRequestHeaders 取带 token 的请求头');
+    assert.ok(source.includes('synthesizeBrowser(input,apiKey,browserStore,signal,update,fetch,loadRefAudio,csrfHeaders)'), '主 TTS 调用应传 csrfHeaders');
+    assert.ok(source.includes('synthesizeBrowser(input, apiKey, browserStore, undefined, () => {}, fetch, loadRefAudio, csrfHeaders)'), '试听 TTS 调用应传 csrfHeaders');
+    assert.ok(source.includes('describe: args => describeVoice({ ...args, log, getHeaders: csrfHeaders })'), '音色描述应传 csrfHeaders');
 });
 console.log('\n全部通过：' + pass + ' 项');

@@ -49,7 +49,11 @@ function concatBytes(parts) {
 }
 // One-shot clone payload: the raw reference bytes plus the exact transcript ride
 // along on every convert call and Fish stores nothing server-side.
-export function ttsRequest(input, apiKey, refAudio = null) {
+// csrfHeaders: SillyTavern's getRequestHeaders() (X-CSRF-Token). /proxy/ stopped
+// being exempt from CSRF checks in SillyTavern 1.20.0, so every POST that goes
+// through it now needs the token, plain voices included — not only the clone
+// route to our own server plugin.
+export function ttsRequest(input, apiKey, refAudio = null, csrfHeaders = null) {
     const base=new URL(input.baseUrl || 'https://api.fish.audio');
     if(base.protocol!=='https:' || base.username || base.password || base.search || base.hash) throw Error('Base URL 必须为不含账号、查询参数的 HTTPS 地址');
     base.pathname=base.pathname.replace(/\/+$/,'').replace(/\/v1$/,'')+'/';
@@ -82,8 +86,9 @@ export function ttsRequest(input, apiKey, refAudio = null) {
         return {url:'/api/plugins/fish-voice-server/clone',baseUrl:base.href,model,clone:true,
             options:{method:'POST',headers:{...(refAudio.headers||{}),'Content-Type':'application/json'},body}};
     }
+    const headers={...(csrfHeaders||{}),Authorization:'Bearer '+apiKey.trim(),model,'Content-Type':'application/json'};
     return {url,baseUrl:base.href,model,
-        options:{method:'POST',headers:{Authorization:'Bearer '+apiKey.trim(),model,'Content-Type':'application/json'},body:JSON.stringify({text:input.text,reference_id:input.voice.trim(),format:'mp3',latency:'normal'})}};
+        options:{method:'POST',headers,body:JSON.stringify({text:input.text,reference_id:input.voice.trim(),format:'mp3',latency:'normal'})}};
 }
 export async function audioKey(input) {
     const data=JSON.stringify([input.baseUrl,input.model,input.voice,input.language,input.speaker,input.text,input.link || null]);
@@ -231,9 +236,9 @@ async function fetchAudio(request, signal, update, fetcher) {
     } finally {clearTimeout(timer);signal?.removeEventListener('abort',abort);try{await reader?.cancel();}catch{}}
 }
 
-export async function synthesizeBrowser(input,key,store,signal,update=()=>{},fetcher=fetch,loadRef=null) {
+export async function synthesizeBrowser(input,key,store,signal,update=()=>{},fetcher=fetch,loadRef=null,getHeaders=null) {
     const ref=loadRef ? await loadRef(input.voice) : null;
-    const request=ttsRequest(input,key,ref);
+    const request=ttsRequest(input,key,ref,getHeaders ? getHeaders() : null);
     const normalized={...input,baseUrl:request.baseUrl,model:request.model,voice:input.voice.trim()};
     // The key includes the reference bytes identifier, otherwise a clone and a
     // plain voice with the same id would collide in the audio cache.

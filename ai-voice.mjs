@@ -186,13 +186,18 @@ export function withProxy(url) {
     return '/proxy/' + target;
 }
 
-export async function fetchWithProxyFallback(url, options = {}, { fetcher = fetch, signal = null, log = () => {} } = {}) {
+export async function fetchWithProxyFallback(url, options = {}, { fetcher = fetch, signal = null, log = () => {}, getHeaders = null } = {}) {
     try {
         return await fetcher(url, { ...options, signal });
     } catch (error) {
         if (!isNetworkFailure(error)) throw error;
         log('WARN', '直连失败，改走酒馆代理重试：' + (error && error.message ? error.message : error));
-        return fetcher(withProxy(url), { ...options, signal });
+        // SillyTavern 1.20.0+ requires a CSRF token for every non-GET request,
+        // including those going through /proxy/ (it strips the header before
+        // forwarding). Merge the context headers over the originals on the
+        // fallback only: the direct call must not carry the token to a third party.
+        const headers = { ...(options.headers || {}), ...(getHeaders ? getHeaders() : {}) };
+        return fetcher(withProxy(url), { ...options, headers, signal });
     }
 }
 
@@ -267,7 +272,7 @@ export function audioRejection(status, message) {
     return /audio|input_audio|modality|unsupported|not support|不支持/i.test(String(message || ''));
 }
 
-export async function describeVoice({ name, group = '', guide = '', audio = null, settings = {}, fetcher = fetch, signal = null, log = () => {} }) {
+export async function describeVoice({ name, group = '', guide = '', audio = null, settings = {}, fetcher = fetch, signal = null, log = () => {}, getHeaders = null }) {
     const prompt = describePrompt({ name, group, guide });
     const target = {
         model: String(settings.model || '').trim(),
@@ -278,7 +283,7 @@ export async function describeVoice({ name, group = '', guide = '', audio = null
         const parts = [{ type: 'text', text: prompt }];
         if (withAudio && audio) parts.push(audioContentPart(audio));
         const request = describeRequest({ messages: [{ role: 'user', content: parts }], ...target });
-        return fetchWithProxyFallback(request.url, request.options, { fetcher, signal, log });
+        return fetchWithProxyFallback(request.url, request.options, { fetcher, signal, log, getHeaders });
     };
     const readError = async response => {
         let detail = '';

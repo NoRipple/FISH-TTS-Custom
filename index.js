@@ -40,7 +40,7 @@ export function renderSettingsMarkup(host) {
 }
 
 export const SETTINGS_MARKUP = `
-<div class="fa-statusbar" role="status" aria-live="polite"><span class="fa-chip fa-chip-ver">v1.8.0</span><span class="fa-chip" id="fa-status">就绪</span><span class="fa-chip" id="fa-chip-active" title="已激活、会写入名册的音色数量">音色 —</span><span class="fa-chip" id="fa-chip-default" title="按语言的默认音色填充情况">默认音色 —</span></div>
+<div class="fa-statusbar" role="status" aria-live="polite"><span class="fa-chip fa-chip-ver">v1.8.1</span><span class="fa-chip" id="fa-status">就绪</span><span class="fa-chip" id="fa-chip-active" title="已激活、会写入名册的音色数量">音色 —</span><span class="fa-chip" id="fa-chip-default" title="按语言的默认音色填充情况">默认音色 —</span></div>
 <details open class="fa-sec"><summary><i class="fa-solid fa-bolt"></i><span>快速开始</span></summary>
 <label class="checkbox_label"><input id="fa-auto" type="checkbox"> 新回复自动配音</label>
 <small class="fa-hint">按顺序生成对白并保存到本地，不自动播放。</small>
@@ -212,8 +212,15 @@ function click(id, fn) {
         finally { const back = $(id); if (back) back.disabled = false; }
     });
 }
+// SillyTavern 1.20.0 起 /proxy/ 不再豁免 CSRF 校验，普通 TTS 的 POST 也必须带
+// X-CSRF-Token。getRequestHeaders() 是酒馆暴露的带 token 的请求头，和
+// /api/worldinfo/edit 用的是同一个。
+function csrfHeaders() {
+    try { const get = ctx()?.getRequestHeaders; return typeof get === 'function' ? get() : {}; }
+    catch (e) { log('WARN', '读取酒馆 CSRF 请求头失败：' + (e && e.message ? e.message : e)); return {}; }
+}
 async function api(action,input={},signal,update) {
-    if(action==='tts')return synthesizeBrowser(input,apiKey,browserStore,signal,update,fetch,loadRefAudio);
+    if(action==='tts')return synthesizeBrowser(input,apiKey,browserStore,signal,update,fetch,loadRefAudio,csrfHeaders);
     if(action==='library')return browserStore.list();
     if(action==='library/limit')return browserStore.setLimit(input.maxFiles);
     if(action==='audio'){
@@ -402,7 +409,7 @@ voicePanel = installVoicePanel({
     search: ({ title }) => searchVoices({ baseUrl: settings.baseUrl, apiKey, title }),
     addClone,
     transcribe: ({ file, language }) => transcribeRefAudio({ file, language }),
-    describe: args => describeVoice({ ...args, log }),
+    describe: args => describeVoice({ ...args, log, getHeaders: csrfHeaders }),
     previewAudio: entry => previewAudioBlob(entry),
     removeRef: id => refStore.delete(id),
     renameRef: (fromId, toId) => refStore.renameRef(fromId, toId),
@@ -457,7 +464,7 @@ async function transcribeRefAudio({ file, language }) {
 async function previewAudioBlob(entry) {
     const language = entry.languages?.[0] || (settings.language === 'orig' ? 'zh' : settings.language);
     const input = voicePreview({ voice: entry.id, language, settings });
-    const blob = await synthesizeBrowser(input, apiKey, browserStore, undefined, () => {}, fetch, loadRefAudio);
+    const blob = await synthesizeBrowser(input, apiKey, browserStore, undefined, () => {}, fetch, loadRefAudio, csrfHeaders);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let binary = '';
     const chunk = 0x8000;
@@ -896,4 +903,4 @@ for (const event of ['CHAT_CHANGED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSA
 for (const event of ['MORE_MESSAGES_LOADED', 'CHAT_LOADED', 'APP_READY']) if (c.eventTypes[event]) c.eventSource.on(c.eventTypes[event], () => { inline.schedule(); });
 $('audio').addEventListener('pause', () => inline.schedule());
 window.addEventListener('pagehide', () => { stopAll(); clearInterval(progressTimer); inline.disconnect(); apiKey = ''; });
-log('INFO', '1.8.0 已加载；已启用第三字段音色协议，请点“升级世界书”和“同步名册到世界书”。');
+log('INFO', '1.8.1 已加载；已启用第三字段音色协议，请点“升级世界书”和“同步名册到世界书”。');
